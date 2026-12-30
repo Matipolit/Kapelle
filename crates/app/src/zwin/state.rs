@@ -1638,12 +1638,12 @@ impl Win {
         self.shown.scroll_to.set((n, at, align));
     }
 
-    /// A message's Markdown, for copying; none for anything else.
     /// What the row of a tool call offers to copy: what the tool was given or answered, as JSON.
     pub fn call_json(&self, item: &str, which: kapelle_core::window::chat::Copy) -> Option<String> {
         self.view.borrow().json_of(id(item)?, which)
     }
 
+    /// A message's Markdown, for copying; none for anything else.
     pub fn message_markdown(&self, item: &str) -> Option<String> {
         self.view.borrow().markdown_of(id(item)?)
     }

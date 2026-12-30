@@ -6,15 +6,13 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
@@ -25,6 +23,7 @@ import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -43,6 +42,7 @@ import androidx.compose.ui.unit.sp
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
+import org.kapelle.android.model.CallHead
 import org.kapelle.android.model.Field
 import org.kapelle.android.model.FoundLink
 import org.kapelle.android.model.Part
@@ -50,8 +50,11 @@ import org.kapelle.android.model.Shown
 import org.kapelle.android.model.Step
 import org.kapelle.android.model.StepState
 import org.kapelle.android.model.cutFields
+import org.kapelle.android.model.headOf
 import org.kapelle.android.model.jsonOf
+import org.kapelle.android.model.readsInput
 import org.kapelle.android.model.shownOf
+import org.kapelle.android.model.storedHead
 import org.kapelle.android.protocol.ItemBody
 
 /** More than this in and out of a call is worked out off the screen's thread. */
@@ -71,45 +74,64 @@ fun workedOut(body: ItemBody.ToolCall): WorkedCall? =
         }.value
     }
 
-/** One part of an opened call; `lang`: the language of the file it is about. */
+/** What a call's row shows, a long input gone through off the screen's thread: the row is as it is stored meanwhile. */
 @Composable
-fun CallPart(part: Part, lang: String) {
-    when (part) {
-        is Part.Line -> SelectionContainer { QuietLine(part) }
-        is Part.Code -> Clipped(part.text, lang = part.lang, wrap = true)
-        is Part.Diff -> {
-            OverlineLabel(part.title.uppercase().replace(", ", " · "))
-            Clipped(part.text, diff = true, lang = lang)
+fun headIn(body: ItemBody.ToolCall): CallHead {
+    val key = listOf(body.tool, body.title, body.status, body.added, body.removed)
+    if (body.input.length <= SMALL_CALL || !remember(key, body.input) { readsInput(body) }) return remember(key, body.input) { headOf(body) }
+    return produceState(storedHead(body), key, body.input) { value = withContext(Dispatchers.Default) { headOf(body) } }.value
+}
+
+/** One part of an opened call, its text to be selected; `lang`: the language of the file it is about. */
+@Composable
+fun CallPart(part: Part, lang: String) = SelectionContainer {
+    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        when (part) {
+            is Part.Line -> QuietLine(part)
+            is Part.Code -> Clipped(part.text, lang = part.lang, wrap = true)
+            is Part.Diff -> {
+                OverlineLabel(part.title.uppercase().replace(", ", " · "))
+                Clipped(part.text, diff = true, lang = lang)
+            }
+            is Part.Text -> {
+                OverlineLabel(part.title.uppercase())
+                Clipped(part.text, wrap = true)
+            }
+            is Part.Fields -> {
+                OverlineLabel(part.title.uppercase())
+                var most by remember { mutableIntStateOf(OUTPUT_LINES) }
+                val (kept, hidden) = remember(part, most) { cutFields(part.fields, most) }
+                FieldList(kept, 0)
+                ShowMore(hidden, most, { cutFields(part.fields, it).second }) { most = it }
+            }
+            is Part.Links -> Listed(part.title, part.links) { FoundLinkRow(it) }
+            is Part.Steps -> Listed(part.title, part.steps) { StepRow(it) }
         }
-        is Part.Text -> {
-            OverlineLabel(part.title.uppercase())
-            Clipped(part.text, wrap = true)
-        }
-        is Part.Fields -> {
-            OverlineLabel(part.title.uppercase())
-            var all by remember { mutableStateOf(false) }
-            val (kept, hidden) = remember(part, all) { cutFields(part.fields, if (all) Int.MAX_VALUE else OUTPUT_LINES) }
-            SelectionContainer { FieldList(kept, 0) }
-            ShowAll(hidden) { all = true }
-        }
-        is Part.Links -> Listed(part.title, part.links) { FoundLinkRow(it) }
-        is Part.Steps -> Listed(part.title, part.steps) { StepRow(it) }
     }
 }
 
 @Composable
 private fun <T> Listed(title: String, things: List<T>, row: @Composable (T) -> Unit) {
-    var all by remember { mutableStateOf(false) }
+    var most by remember { mutableIntStateOf(OUTPUT_LINES) }
     OverlineLabel(title.uppercase())
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        for (thing in if (all) things else things.take(OUTPUT_LINES)) row(thing)
+        for (thing in things.take(most)) row(thing)
     }
-    ShowAll(if (all) 0 else things.size - OUTPUT_LINES) { all = true }
+    ShowMore(maxOf(0, things.size - most), most, { things.size - it }) { most = it }
 }
 
+/** How many more lines a tap shows: all of them at once could be more than the screen's thread lays out in time. */
+private const val MORE_LINES = 500
+
+/** Under what is cut to `most` lines, `hidden` more of them left (`leaves`: how many a cut to so many leaves): shows the rest, or the next of many. */
 @Composable
-private fun ShowAll(hidden: Int, onAll: () -> Unit) {
-    if (hidden > 0) TextButton(onClick = onAll) { Text("Show all ($hidden more ${if (hidden == 1) "line" else "lines"})") }
+fun ShowMore(hidden: Int, most: Int, leaves: (Int) -> Int, onMore: (Int) -> Unit) {
+    if (hidden <= 0) return
+    val last = remember(hidden, most) { leaves(most + MORE_LINES) <= 0 }
+    val left = "($hidden more ${if (hidden == 1) "line" else "lines"})"
+    DisableSelection {
+        TextButton(onClick = { onMore(most + MORE_LINES) }) { Text(if (last) "Show all $left" else "Show more $left") }
+    }
 }
 
 /** What the call is for, and its options after it, dim. */
@@ -144,9 +166,8 @@ private fun FieldList(fields: List<Field>, depth: Int) {
                     while (end < fields.size && fields[end].depth > depth) end++
                     Text(field.label, style = style, color = dim)
                     if (end > at) {
-                        Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 3.dp)) {
-                            Box(Modifier.width(1.dp).fillMaxHeight().background(MaterialTheme.colorScheme.outlineVariant))
-                            Box(Modifier.weight(1f).padding(start = 12.dp)) { FieldList(fields.subList(at, end), depth + 1) }
+                        Box(Modifier.fillMaxWidth().padding(start = 3.dp).line(MaterialTheme.colorScheme.outlineVariant, 1.dp).padding(start = 13.dp)) {
+                            FieldList(fields.subList(at, end), depth + 1)
                         }
                     }
                     at = end

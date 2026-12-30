@@ -30,7 +30,7 @@ abstract class CargoLibrary @Inject constructor(private val exec: ExecOperations
     fun build() {
         val bin = ndk.get().asFile.resolve("toolchains/llvm/prebuilt/linux-x86_64/bin")
         if (!bin.isDirectory) throw GradleException("No NDK at ${ndk.get()}. Install it: sdkmanager --install \"ndk;${ndk.get().asFile.name}\"")
-        val built = root.get().asFile.resolve("target")
+        val built = System.getenv("CARGO_TARGET_DIR")?.let(::File) ?: root.get().asFile.resolve("target")
         for ((abi, target) in targets.get()) {
             val done = exec.exec {
                 workingDir = root.get().asFile
@@ -143,7 +143,7 @@ val cargoHost = tasks.register<Exec>("cargoHost") {
 }
 tasks.withType<Test>().configureEach {
     dependsOn(cargoHost)
-    systemProperty("java.library.path", rootDir.resolve("../target/debug").path)
+    systemProperty("java.library.path", (System.getenv("CARGO_TARGET_DIR")?.let(::File) ?: rootDir.resolve("../target")).resolve("debug").path)
     jvmArgs("--enable-native-access=ALL-UNNAMED")
 }
 

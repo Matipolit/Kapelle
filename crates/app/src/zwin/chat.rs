@@ -463,7 +463,8 @@ fn copy_json(win: Shared, theme: &Theme, chat: Signal<ChatRow>) -> impl View + u
         with_cx(move |cx| {
             let clipboard = cx.clipboard();
             let hovered = signal(false);
-            text("Copy as JSON").size(size).color(move || if hovered.get() { lit } else { faint }).hovered(hovered).cursor(zax::CursorShape::Pointer).on_click(move || {
+            let words = move || chat.with(|row| if row.copy == Copy::InputByOutput { "Copy input as JSON" } else { "Copy as JSON" }.to_string());
+            text(words).size(size).color(move || if hovered.get() { lit } else { faint }).hovered(hovered).cursor(zax::CursorShape::Pointer).on_click(move || {
                 let (item, which) = chat.with_untracked(|row| (row.item.clone(), row.copy));
                 if let Some(json) = win.call_json(&item, which) {
                     clipboard.copy(json);
@@ -537,10 +538,10 @@ fn found_link(win: &Shared, theme: &Theme, link: &Value, size: TypeSize) -> impl
     let said = |key: &str| link[key].as_str().unwrap_or_default().to_string();
     let (title, url) = (said("title"), said("url"));
     let title: AnyView = if url.is_empty() {
-        AnyView::new(text(title).size(size.size).elide().min_width(0.0))
+        AnyView::new(rich(vec![span(title)]).size(size).selectable().elide().min_width(0.0))
     } else {
-        let (win, address) = (win.clone(), url.clone());
-        AnyView::new(text(title).size(size.size).color(theme.link).elide().min_width(0.0).cursor(zax::CursorShape::Pointer).on_click(move || open_link(&win, &address)).tooltip(url))
+        let win = win.clone();
+        AnyView::new(rich(vec![span(title).link(url.clone())]).size(size).on_link(move |address| open_link(&win, address)).selectable().elide().min_width(0.0).tooltip(url))
     };
     let site = text(said("site")).size(theme.type_scale.caption.size).color(theme.text_faint).elide().max_width(260.0).layout(|s| s.flex_shrink = 0.0);
     row((title, site)).gap(space::M).align_center()

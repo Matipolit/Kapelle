@@ -102,7 +102,8 @@ fun watchAsk(ask: Ask): WatchAsk = when (ask) {
 /** The last lines of `items` a watch shows: messages, and one line for each tool; a subagent's own items left out. */
 fun watchLines(items: List<Item>): List<Line> {
     val ids = items.mapTo(HashSet()) { it.id }
-    return items.asSequence()
+    // From the last back, to work out no more than show.
+    return items.asReversed().asSequence()
         .filter { it.parent == null || it.parent !in ids }
         .mapNotNull { item ->
             when (val body = item.body) {
@@ -114,8 +115,9 @@ fun watchLines(items: List<Item>): List<Line> {
                 else -> null
             }
         }
+        .take(WATCH_LINES)
         .toList()
-        .takeLast(WATCH_LINES)
+        .asReversed()
         .map { it.copy(text = if (it.text.length > WATCH_LINE_CHARS) it.text.take(WATCH_LINE_CHARS) + "…" else it.text) }
 }
 

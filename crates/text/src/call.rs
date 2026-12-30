@@ -120,7 +120,7 @@ fn input_parts(kind: ToolKind, title: &str, input: &str) -> (Vec<Part>, bool) {
     }
     let given = match serde_json::from_str::<Json>(input) {
         Ok(Json::Object(given)) => given,
-        Ok(list @ Json::Array(_)) => return (vec![labelled("Input", &list)], true),
+        Ok(list @ Json::Array(_)) => return (vec![labelled("Input", &list, false)], true),
         // Codex's commands, reads and searches are the shell's command, bare.
         Err(_) if !input.trim_start().starts_with('{') && (kind == ToolKind::Command || matches!(kind, ToolKind::FileRead | ToolKind::Search) && input.trim().contains(' ')) => {
             return (vec![Part::Code { text: input.into(), lang: "sh".into() }], false);
@@ -156,7 +156,7 @@ impl Given<'_> {
         self.summary();
         if kind == ToolKind::Other && !self.steps() && !self.left.is_empty() {
             let left = std::mem::take(&mut self.left);
-            self.parts.push(labelled("Input", &Json::Object(left)));
+            self.parts.push(labelled("Input", &Json::Object(left), true));
         }
         self.rest();
         if self.said.is_empty()
@@ -245,6 +245,13 @@ impl Given<'_> {
     fn change(&mut self, input: &str) {
         self.path();
         let Some(change) = change::of_input(input) else { return };
+        // What each of several edits says besides, under its number.
+        let more: Map<String, Json> = (self.left.get("Edits").and_then(Json::as_array).into_iter().flatten().enumerate())
+            .filter_map(|(at, edit)| {
+                let more: Map<String, Json> = edit.as_object()?.iter().filter(|(key, value)| !matches!(key.as_str(), "Target" | "Replacement") && !is_nothing(value) && **value != Json::Bool(false)).map(|(key, value)| (key.clone(), value.clone())).collect();
+                (!more.is_empty()).then(|| ((at + 1).to_string(), Json::Object(more)))
+            })
+            .collect();
         for key in ["old_string", "new_string", "replace_all", "Target", "Replacement", "AllowMultiple", "Edits", "content", "Content", "new_source", "Overwrite", "landed"] {
             self.left.remove(key);
         }
@@ -254,6 +261,9 @@ impl Given<'_> {
             places => format!("Change, {places} places"),
         };
         self.parts.push(Part::Diff { title, text: change.diff });
+        if !more.is_empty() {
+            self.left.insert("Edits".into(), Json::Object(more));
+        }
     }
 
     fn web(&mut self) {
@@ -330,7 +340,7 @@ impl Given<'_> {
             }
         }
         if !fields.is_empty() {
-            self.parts.push(labelled("Input", &Json::Object(fields)));
+            self.parts.push(labelled("Input", &Json::Object(fields), true));
         }
     }
 
@@ -395,7 +405,7 @@ fn output_parts(kind: ToolKind, call: &Call) -> (Vec<Part>, bool) {
         && output.trim_start().starts_with(['{', '['])
         && let Ok(value) = serde_json::from_str::<Json>(output)
     {
-        return (vec![labelled("Output", unwrapped(&value))], true);
+        return (vec![labelled("Output", unwrapped(&value), false)], true);
     }
     if kind == ToolKind::Web {
         return (found(output), false);
@@ -464,18 +474,19 @@ fn site(address: &str) -> Option<String> {
     (!host.is_empty()).then(|| host.to_string())
 }
 
-fn labelled(title: &str, value: &Json) -> Part {
+/// `params`: the first keys are what the tool takes, and so names, however they are written.
+fn labelled(title: &str, value: &Json, params: bool) -> Part {
     let mut fields = Vec::new();
     match flat(value) {
         // A list of plain things: they are one value, of no name.
         Some(said) => fields.push(Field { depth: 0, label: String::new(), value: plain(said) }),
-        None => under(value, 0, &mut fields),
+        None => under(value, 0, params, &mut fields),
     }
     Part::Fields { title: title.into(), fields }
 }
 
 /// The fields of an object, or of a list by their numbers.
-fn under(value: &Json, depth: u8, fields: &mut Vec<Field>) {
+fn under(value: &Json, depth: u8, params: bool, fields: &mut Vec<Field>) {
     match value {
         // What takes a line first, then texts, then what has more under it.
         Json::Object(all) => {
@@ -491,17 +502,27 @@ fn under(value: &Json, depth: u8, fields: &mut Vec<Field>) {
                     _ => 0,
                 }
             });
-            all.into_iter().for_each(|(key, value)| field(words(key), value, depth, fields));
+            all.into_iter().for_each(|(key, value)| field(if params || is_name(key) { words(key) } else { key.clone() }, value, depth, fields));
         }
         Json::Array(all) => all.iter().enumerate().for_each(|(at, value)| field((at + 1).to_string(), value, depth, fields)),
         _ => {}
     }
 }
 
+/// Whether a key is written as programs name things (`issueIdOrKey`, `last_used_at`), and so may be
+/// put into words. A reply's keys can be data: a file, an id, a package, a question.
+fn is_name(key: &str) -> bool {
+    let word = |part: &str| {
+        let letters = part.trim_end_matches(|c: char| c.is_ascii_digit());
+        !letters.is_empty() && part.len() - letters.len() <= 3 && letters.bytes().all(|b| b.is_ascii_alphabetic())
+    };
+    key.starts_with(|c: char| c.is_ascii_lowercase()) && key.split('_').all(word) && !(key.contains('_') && key.contains(|c: char| c.is_ascii_uppercase()))
+}
+
 fn field(mut label: String, mut value: &Json, depth: u8, fields: &mut Vec<Field>) {
     // One thing in one thing: on one line.
     while let Some((key, inner)) = only(value) {
-        label = format!("{label} › {}", phrase(key));
+        label = if is_name(key) { format!("{label} › {}", phrase(key)) } else { format!("{label} › {key}") };
         value = inner;
     }
     if is_nothing(value) {
@@ -512,7 +533,7 @@ fn field(mut label: String, mut value: &Json, depth: u8, fields: &mut Vec<Field>
         fields.push(Field { depth, label, value: plain(value.to_string()) });
     } else {
         fields.push(Field { depth, label, value: Value::Group });
-        under(value, depth + 1, fields);
+        under(value, depth + 1, false, fields);
     }
 }
 
@@ -579,7 +600,7 @@ fn time(ms: u64) -> String {
 /// The keys whose value is said in other words, or left out where it says nothing.
 const SAID_OTHERWISE: &[&str] = &[
     "timeout", "timeout_ms", "WaitMsBeforeAsync", "NotificationTimeoutSeconds", "run_in_background", "block", "offset", "limit", "StartLine", "EndLine", "-A", "-B", "-C", "-n", "-i", "context", "output_mode",
-    "replace_all", "AllowMultiple", "Overwrite", "status", "activeForm",
+    "replace_all", "Overwrite", "status", "activeForm",
 ];
 
 /// The keys of the input whose value `shown` doesn't show (or the call's title): to check the
@@ -622,10 +643,10 @@ fn look(value: &Json, at: String, key: &str, said: &str, lost: &mut Vec<String>)
     let there = match value {
         Json::Object(all) => return all.iter().for_each(|(key, value)| look(value, below(key), key, said, lost)),
         Json::Array(all) => return all.iter().enumerate().for_each(|(n, value)| look(value, below(&n.to_string()), key, said, lost)),
-        _ if SAID_OTHERWISE.contains(&key) => true,
+        _ if SAID_OTHERWISE.contains(&key) || at == "AllowMultiple" => true,
         Json::String(text) => text.lines().all(|line| said.contains(line.trim().to_lowercase().as_str())) || said.contains(&serde_json::to_string(text).unwrap_or_default().to_lowercase()),
         Json::Number(number) => said.contains(&number.to_string()),
-        Json::Bool(true) => said.contains(&phrase(key).to_lowercase()),
+        Json::Bool(true) => said.contains(&phrase(key).to_lowercase()) || said.contains(&key.to_lowercase()),
         Json::Bool(false) | Json::Null => true,
     };
     if !there {

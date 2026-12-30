@@ -7,7 +7,9 @@ import org.junit.Test
 import org.kapelle.android.model.CallHead
 import org.kapelle.android.model.Part
 import org.kapelle.android.model.StepState
+import org.kapelle.android.model.LINE_CHARS
 import org.kapelle.android.model.cutFields
+import org.kapelle.android.model.cutText
 import org.kapelle.android.model.headOf
 import org.kapelle.android.model.jsonOf
 import org.kapelle.android.model.partsIn
@@ -77,6 +79,24 @@ class CallTest {
         val fields = (shownOf(call("other", "x", "", many))!!.output.single() as Part.Fields).fields
         val (kept, hidden) = cutFields(fields, 40)
         assertEquals(40 to 10, kept.size to hidden)
-        assertEquals(50 to 0, cutFields(fields, Int.MAX_VALUE).let { it.first.size to it.second })
+        assertEquals(50 to 0, cutFields(fields, 500).let { it.first.size to it.second })
+        // A long value counts as the lines it takes, and is cut within them.
+        val long = (shownOf(call("other", "x", "", """{"a":1,"b":"${"y".repeat(50_000)}","c":{"d":2,"e":3}}"""))!!.output.single() as Part.Fields).fields
+        val (first, more) = cutFields(long, 40)
+        assertEquals(listOf("A", "B"), first.map { it.label })
+        assertEquals(39 * LINE_CHARS, first[1].value.text.length)
+        assertEquals(4, more)
+    }
+
+    @Test
+    fun text_is_cut_by_its_lines_and_by_its_length() {
+        assertEquals("a\nb" to 0, cutText("a\nb\n", 40))
+        assertEquals((1..40).joinToString("\n") to 10, cutText((1..50).joinToString("\n"), 40))
+        // One endless line: no more of it than so many lines' worth, and the rest is a line still to show.
+        assertEquals("z".repeat(40 * LINE_CHARS) to 1, cutText("z".repeat(256_000), 40))
+        assertEquals("z".repeat(256_000) to 0, cutText("z".repeat(256_000), 10_000))
+        // Never through the middle of a letter.
+        val (cut, _) = cutText("z".repeat(40 * LINE_CHARS - 1) + "🐢🐢", 40)
+        assertEquals(40 * LINE_CHARS - 1, cut.length)
     }
 }

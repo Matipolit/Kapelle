@@ -48,6 +48,11 @@ import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
+import org.kapelle.android.model.cutText
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.draw.drawBehind
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
@@ -73,7 +78,6 @@ import org.kapelle.android.model.Task
 import org.kapelle.android.model.TaskState
 import org.kapelle.android.model.asksUnder
 import org.kapelle.android.model.diffOf
-import org.kapelle.android.model.headOf
 import org.kapelle.android.model.languageOf
 import org.kapelle.android.model.splitAttached
 import org.kapelle.android.model.turnTime
@@ -273,6 +277,13 @@ private fun UserMessage(text: String, at: Long, modifier: Modifier = Modifier) {
 }
 
 /**
+ * A line down the left side, as high as what it is beside. Drawn, not laid out: a `Row` told to be
+ * as high as its content fails on content higher than Compose can say (262,143 px), as a long
+ * output's is.
+ */
+fun Modifier.line(color: Color, width: Dp): Modifier = drawBehind { drawRect(color, size = Size(width.toPx(), size.height)) }
+
+/**
  * H1 Editorial Timeline row: quiet single-line strip with a minimal status dot that unfolds cleanly
  * with a left hairline guide into code/diff/subagent details.
  */
@@ -331,14 +342,11 @@ private fun TimelineFoldable(
             )
         }
         if (open && onOpen == null) {
-            Row(Modifier.fillMaxWidth().height(IntrinsicSize.Min).padding(start = 2.dp, bottom = 8.dp, top = 2.dp)) {
-                Box(Modifier.width(1.dp).fillMaxHeight().background(palette.cardBorder))
-                Column(
-                    Modifier.weight(1f).padding(start = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    content()
-                }
+            Column(
+                Modifier.fillMaxWidth().padding(start = 2.dp, bottom = 8.dp, top = 2.dp).line(palette.cardBorder, 1.dp).padding(start = 13.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                content()
             }
         }
     }
@@ -360,7 +368,7 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
         running -> palette.working
         else -> palette.online
     }
-    val head = remember(body.tool, body.title, body.input, body.status, body.added, body.removed) { headOf(body) }
+    val head = headIn(body)
     TimelineFoldable(
         key = item.id,
         modifier = modifier,
@@ -420,13 +428,10 @@ private fun ToolRow(item: Item, body: ItemBody.ToolCall, children: List<Item>, c
 /** Text shown up to [OUTPUT_LINES] lines, with a button for the rest; as code in `lang`, or `diff`: as a diff of it. `wrap`: its long lines wrapped, not scrolled (a diff's always are). */
 @Composable
 fun Clipped(text: String, diff: Boolean = false, lang: String = "", wrap: Boolean = false) {
-    var all by remember { mutableStateOf(false) }
-    val lines = remember(text) { text.trimEnd('\n').split('\n') }
-    val shown = if (all || lines.size <= OUTPUT_LINES) text.trimEnd('\n') else lines.take(OUTPUT_LINES).joinToString("\n")
+    var most by remember { mutableIntStateOf(OUTPUT_LINES) }
+    val (shown, hidden) = remember(text, most) { cutText(text, most) }
     if (diff) DiffBlock(shown, lang) else CodeBlock(shown, lang = lang, wrap = wrap)
-    if (!all && lines.size > OUTPUT_LINES) {
-        TextButton(onClick = { all = true }) { Text("Show all ${lines.size} lines") }
-    }
+    ShowMore(hidden, most, { cutText(text, it).second }) { most = it }
 }
 
 /**
@@ -436,15 +441,21 @@ fun Clipped(text: String, diff: Boolean = false, lang: String = "", wrap: Boolea
 @Composable
 fun DiffBlock(diff: String, lang: String = "") {
     val colors = codeColors()
-    // Asked of Rust once for the whole of it, then cut into its lines.
+    // Asked of Rust once for the whole of it; its lines and its stretches are both in order.
     val (kinds, lines) = remember(diff, lang, colors) {
         val said = diffOf(diff, lang)
-        val whole = buildAnnotatedString {
-            append(diff)
-            for (stretch in said.stretches) addStyle(SpanStyle(color = colors.of(stretch.kind)), stretch.start, stretch.end)
-        }
         var start = 0
-        said.kinds to diff.split('\n').map { line -> whole.subSequence(start, start + line.length).also { start += line.length + 1 } }
+        var next = 0
+        said.kinds to diff.split('\n').map { line ->
+            val end = start + line.length
+            buildAnnotatedString {
+                append(line)
+                while (next < said.stretches.size && said.stretches[next].start < end) {
+                    val stretch = said.stretches[next++]
+                    addStyle(SpanStyle(color = colors.of(stretch.kind)), stretch.start - start, stretch.end - start)
+                }
+            }.also { start = end + 1 }
+        }
     }
     val palette = KapellePalette.colors
     val style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace, lineHeight = 18.sp)
@@ -477,10 +488,10 @@ fun DiffBlock(diff: String, lang: String = "") {
                 Row(
                     Modifier
                         .fillMaxWidth()
-                        .height(IntrinsicSize.Min)
-                        .background(background),
+                        .background(background)
+                        .line(accent, 2.5.dp)
+                        .padding(start = 2.5.dp),
                 ) {
-                    Box(Modifier.width(2.5.dp).fillMaxHeight().background(accent))
                     Text(
                         if (line.isEmpty()) AnnotatedString(" ") else line,
                         style = style,

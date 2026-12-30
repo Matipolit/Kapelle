@@ -248,7 +248,6 @@ fn tool(kind: ToolKind, title: &str, input: &str, output: &str, changed: Option<
     }
 }
 
-/// A test run's output of `count` lines.
 /// A tool call of each kind, as the agents' are stored.
 fn calls() -> Vec<ItemBody> {
     let input = |given: serde_json::Value| serde_json::to_string_pretty(&given).unwrap_or_default();
@@ -270,6 +269,7 @@ fn calls() -> Vec<ItemBody> {
     ]
 }
 
+/// A test run's output of `count` lines.
 fn lines(count: usize) -> String {
     (1..=count).map(|n| format!("test view::tests::case_{n:03} ... ok\n")).collect()
 }

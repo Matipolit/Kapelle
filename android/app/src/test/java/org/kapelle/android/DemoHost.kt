@@ -66,6 +66,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
         // One the first thread's agent handed to Codex, waiting for the user.
         T(TASK, kapelle, "Check the icons on a phone", "working", needsUser = true, at = now - 20_000, task = "6f1c0f3e-0000-4000-8000-0000000000b1"),
         T("6f1c0f3e-0000-4000-8000-0000000000ba", kapelle, "A tool call of each kind", "active", at = now - 7_300_000),
+        T("6f1c0f3e-0000-4000-8000-0000000000bb", kapelle, "Large replies", "active", at = now - 7_400_000),
     )
 
     init {
@@ -119,7 +120,7 @@ class DemoComputer(val name: String, private val address: String, private val ot
             item(TASK, """{"kind":"approval","request":"r7","tool":"Bash","summary":"adb shell screencap","state":"pending"}"""),
         )
         // A tool call of each kind, as the agents' are stored.
-        val each = threads.last().id
+        val each = threads[threads.size - 2].id
         fun call(tool: String, title: String, input: String, output: String) =
             item(each, """{"kind":"toolCall","tool":"$tool","title":${str(title)},"input":${str(input)},"output":${str(output)},"status":"done","added":null,"removed":null}""")
         items[each] = mutableListOf(
@@ -136,6 +137,18 @@ class DemoComputer(val name: String, private val address: String, private val ot
                 """{"data":{"key":"APP-214","id":"42150","fields":{"summary":"Pause and scrub a replay in the viewer","status":{"name":"To do"},"assignee":null,"description":"The viewer plays a recording from the start only.\n\nIt should pause."},"links":[{"type":"blocks","key":"APP-220"},{"type":"relates to","key":"APP-198"}]}}"""),
             call("other", "update_steps", """{"steps":[{"status":"done","title":"Read the rows' code"},{"status":"in_progress","title":"Draw the parts"},{"status":"pending","title":"Run the tests"}],"toolSummary":"Say how far it is"}""", "OK"),
             call("other", "Run mcp_kapelle_be5802e6_Bash", """{"command":"ls crates","toolSummary":"List the crates"}""", "android\napp\ncore\nrelay\ntext"),
+        )
+        // As large as the core keeps them: one line, one long value, many values, a diff of one line.
+        val large = threads.last().id
+        fun largeCall(tool: String, title: String, input: String, output: String) =
+            item(large, """{"kind":"toolCall","tool":"$tool","title":${str(title)},"input":${str(input)},"output":${str(output)},"status":"done","added":null,"removed":null}""")
+        val line = (1..40_000).joinToString(",") { "x$it" }.take(256_000)
+        items[large] = mutableListOf(
+            item(large, """{"kind":"userMessage","text":"Show me large replies."}"""),
+            largeCall("command", "one line", """{"command":"cat data.min.json"}""", line),
+            largeCall("other", "one value", "{}", """{"data":{"key":"A-1","content":"$line"}}"""),
+            largeCall("other", "many values", "{}", (1..5000).joinToString(",", "[", "]") { """{"id":$it,"name":"n$it"}""" }),
+            largeCall("fileChange", "/a/min.js", """{"file_path":"/a/min.js","old_string":"$line","new_string":"y"}""", ""),
         )
         val b = threads[1].id
         items[b] = mutableListOf(

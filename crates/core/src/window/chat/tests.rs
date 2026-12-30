@@ -1329,6 +1329,16 @@ fn an_opened_command_reads_as_one() {
 }
 
 #[test]
+fn a_button_by_the_output_says_when_it_copies_the_input() {
+    let input = r#"{"file_path": "/a"}"#;
+    // The row says all that was given: there is no part of the input to have the button.
+    let (view, id, rows) = opened(tool(ToolKind::FileRead, "/a", input, "text"));
+    assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Detail]);
+    assert_eq!((rows[2].title.as_str(), rows[2].copy), ("Output", Copy::InputByOutput));
+    assert_eq!(view.json_of(id, rows[2].copy).as_deref(), Some(input));
+}
+
+#[test]
 fn an_edit_of_several_places_is_counted() {
     let input = r#"{"Path": "/a", "Edits": [{"Target": "a", "Replacement": "b"}, {"Target": "c", "Replacement": ""}]}"#;
     let (_, _, rows) = opened(tool(ToolKind::FileChange, "File ../a", input, "{}"));
@@ -1386,7 +1396,7 @@ fn a_json_reply_is_fields_cut_like_any_output() {
 fn links_and_steps_are_rows_of_their_own() {
     let (_, _, rows) = opened(tool(ToolKind::Web, "cats", r#"{"query": "cats"}"#, r#"Links: [{"title":"Cats","url":"https://cats.org/a"}]"#));
     assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Links]);
-    assert_eq!((rows[2].title.as_str(), &rows[2].data, rows[2].copy), ("Results", &json!([{"title": "Cats", "url": "https://cats.org/a", "site": "cats.org"}]), Copy::Input));
+    assert_eq!((rows[2].title.as_str(), &rows[2].data, rows[2].copy), ("Results", &json!([{"title": "Cats", "url": "https://cats.org/a", "site": "cats.org"}]), Copy::InputByOutput));
     let (_, _, rows) = opened(tool(ToolKind::Other, "update_steps", r#"{"steps": [{"title": "A", "status": "done"}]}"#, "OK"));
     assert_eq!(kinds(&rows), [RowKind::Speaker, RowKind::Tool, RowKind::Steps, RowKind::Detail]);
     assert_eq!(rows[2].data, json!([{"title": "A", "state": "done"}]));

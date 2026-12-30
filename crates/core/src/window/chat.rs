@@ -90,6 +90,8 @@ pub enum Copy {
     #[default]
     None,
     Input,
+    /// The same, on the output's row: the input has none, as the call's row says all of it.
+    InputByOutput,
     Output,
 }
 
@@ -1366,14 +1368,14 @@ impl ChatView {
             row.copy = Copy::Output;
         }
         if shown.input_json && let Some(row) = rows[first..].first_mut().filter(|row| row.copy == Copy::None) {
-            row.copy = Copy::Input;
+            row.copy = if inputs > 0 { Copy::Input } else { Copy::InputByOutput };
         }
     }
 
     /// What the tool call `item` was given, or answered, as it was stored.
     pub fn json_of(&self, item: Id, which: Copy) -> Option<String> {
         match (&self.items[*self.index.get(&item)?].body, which) {
-            (ItemBody::ToolCall { input, .. }, Copy::Input) => Some(input.clone()),
+            (ItemBody::ToolCall { input, .. }, Copy::Input | Copy::InputByOutput) => Some(input.clone()),
             (ItemBody::ToolCall { output, .. }, Copy::Output) => Some(output.clone()),
             _ => None,
         }

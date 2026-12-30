@@ -251,8 +251,32 @@ fn a_long_reply_comes_whole_and_deep_ones_flat() {
 }
 
 #[test]
+fn a_key_that_is_data_stays_as_it_is() {
+    let reply = r#"{"src/Foo_Bar-baz.rs":1,"Should we use PostgreSQL?":2,"RUST_LOG":3,"0b1e2f3a-1111-4222-8333-444455556666":4,"serde-json":5,"PostgreSQL":6,"issueIdOrKey":7,"last_used_at":8,"a1b2c3d4e5":9,"x":{"kapelle-core":1}}"#;
+    let [Part::Fields { fields, .. }] = &output(Other, reply)[..] else { panic!() };
+    let mut labels: Vec<&str> = fields.iter().map(|field| field.label.as_str()).collect();
+    labels.sort();
+    assert_eq!(labels, ["0b1e2f3a-1111-4222-8333-444455556666", "Issue id or key", "Last used at", "PostgreSQL", "RUST_LOG", "Should we use PostgreSQL?", "X › kapelle-core", "a1b2c3d4e5", "serde-json", "src/Foo_Bar-baz.rs"]);
+    // What a tool takes is a name, however it is written.
+    let [Part::Fields { fields, .. }] = &input(Other, "x", r#"{"EndLine":1,"dry-run":true,"by":{"EndLine":2,"b":3}}"#)[..] else { panic!() };
+    assert_eq!(fields.iter().map(|field| field.label.as_str()).collect::<Vec<_>>(), ["End line", "Dry run", "By", "EndLine", "B"]);
+}
+
+#[test]
+fn what_an_edit_of_several_says_besides_is_kept() {
+    let parts = input(FileChange, "/a", r#"{"Path":"/a","Edits":[{"Target":"a","Replacement":"b","AllowMultiple":true},{"Target":"c","Replacement":"d","Why":"it reads better, and the reader sees at once what it is for","AllowMultiple":false}]}"#);
+    let [Part::Diff { .. }, Part::Fields { fields, .. }] = &parts[..] else { panic!("{parts:?}") };
+    assert_eq!(fields.iter().map(|field| (field.label.as_str(), &field.value)).collect::<Vec<_>>()[1..], [
+        ("1 › AllowMultiple", &Value::Plain("yes".into())),
+        ("2 › Why", &Value::Plain("it reads better, and the reader sees at once what it is for".into())),
+    ]);
+}
+
+#[test]
 fn a_loss_is_noticed() {
     let given = call(Other, "x", r#"{"a":"found","b":{"c":"lost","d":7},"e":true}"#, "");
     let shown = Shown { input: vec![text("", "found")], output: vec![], input_json: true, output_json: false };
     assert_eq!(missing(&given, &shown), ["b.c", "b.d", "e"]);
+    let edits = call(FileChange, "/a", r#"{"Edits":[{"Target":"","Replacement":"","AllowMultiple":true}]}"#, "");
+    assert_eq!(missing(&edits, &Shown { input: vec![], ..shown }), ["Edits.0.AllowMultiple"]);
 }
